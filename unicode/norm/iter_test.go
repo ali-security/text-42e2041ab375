@@ -5,6 +5,7 @@
 package norm
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -36,6 +37,47 @@ func TestIterNext(t *testing.T) {
 	runNormTests(t, "IterNext", func(f Form, out []byte, s string) []byte {
 		return doIterNorm(f, string(append(out, s...)))
 	})
+}
+
+// TestIterInvalidUTF8 checks that Iter keeps making progress on input that
+// ends in an incomplete UTF-8 sequence followed by combining characters.
+// Such input must not cause Next to return without consuming input, which
+// would make a loop on Done spin forever.
+func TestIterInvalidUTF8(t *testing.T) {
+	inputs := []string{
+		"\xf3\xcc\x80",         // incomplete 4-byte sequence + U+0300
+		"\xf0\xcc\x80",         // incomplete 4-byte sequence + U+0300
+		"a\xf3\xcc\x80",        // ASCII prefix
+		"\xc3\xa0\xf3\xcc\x80", // composable prefix (U+00E0)
+	}
+	for f := NFC; f <= NFKD; f++ {
+		for k, s := range inputs {
+			for _, isString := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%d/string=%v", fstr[f], k, isString), func(t *testing.T) {
+					var it Iter
+					if isString {
+						it.InitString(f, s)
+					} else {
+						it.Init(f, []byte(s))
+					}
+					var out []byte
+					// Every call to Next consumes input, so a small multiple of
+					// len(s) calls is plenty to reach the end.
+					limit := 2*len(s) + 2
+					n := 0
+					for ; !it.Done() && n < limit; n++ {
+						out = append(out, it.Next()...)
+					}
+					if !it.Done() {
+						t.Fatalf("%+q: not done after %d calls to Next; stuck at position %d", s, n, it.Pos())
+					}
+					if want := f.String(s); string(out) != want {
+						t.Errorf("%+q: got %+q; want %+q", s, out, want)
+					}
+				})
+			}
+		}
+	}
 }
 
 type SegmentTest struct {
